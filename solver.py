@@ -1,28 +1,32 @@
-"""Perhitungan rangkaian seri: Hukum Ohm dan Kirchhoff (KVL) dengan NumPy."""
-from dataclasses import dataclass
-import numpy as np
+"""Validasi + perhitungan rangkaian seri (Hukum Ohm dan KVL)."""
+from validator import validate
 
 
-@dataclass
-class Solution:
-    total_r: float
-    current: float
-    voltages: np.ndarray
-    percents: np.ndarray
-    v_sum: float
-    kvl_ok: bool
-    kvl_error: float
-    power: float
+def solve(tegangan, daftar_r):
+    r_total = sum(daftar_r)                  # R_total = R1 + R2 + ... + Rn
+    arus = tegangan / r_total                # I = V / R_total
+    v = [arus * r for r in daftar_r]         # Vn = I x Rn
+    kvl = abs(tegangan - sum(v)) < 1e-9      # V_sumber = V1 + V2 + ... + Vn ?
+    return r_total, arus, v, kvl
 
 
-def solve(v_source, resistances):
-    r = np.asarray(resistances, dtype=float)
-    if v_source < 0 or np.any(r <= 0):
-        raise ValueError("Tegangan harus >= 0 dan semua resistansi harus > 0.")
-    total = float(r.sum())                  # R_total = R1 + ... + Rn
-    current = v_source / total              # I = V / R_total (sama di semua resistor)
-    volts = current * r                     # Vn = I * Rn
-    pct = volts / v_source * 100 if v_source > 0 else np.zeros_like(volts)
-    v_sum = float(volts.sum())
-    ok = bool(np.isclose(v_sum, v_source, rtol=1e-9, atol=1e-12))   # KVL
-    return Solution(total, current, volts, pct, v_sum, ok, abs(v_source - v_sum), v_source * current)
+def run(circuit):
+    """Dipanggil GUI: validasi dulu, baru hitung."""
+    valid, alasan = validate(circuit)
+    if not valid:
+        return {"valid": False, "alasan": alasan}
+
+    comps = list(circuit.components.values())
+    sumber = [c for c in comps if c.kind == "source"][0]
+    resistor = [c for c in comps if c.kind == "resistor"]
+
+    r_total, arus, v, kvl = solve(sumber.value, [r.value for r in resistor])
+    return {
+        "valid": True,
+        "tegangan_sumber": sumber.value,
+        "r_total": r_total,
+        "arus": arus,
+        "kvl": kvl,
+        "resistor": resistor,
+        "v_resistor": {r.cid: v[i] for i, r in enumerate(resistor)},
+    }
