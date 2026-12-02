@@ -1,83 +1,111 @@
-"""Menyimpan komponen dan kabel, serta membentuk 'net' dengan Union-Find."""
+"""Struktur rangkaian: komponen, kabel, dan model konektivitas (graf)."""
 import math
-from components import Component
+from components import Component, TERMINALS
 
-PREFIX = {"source": "V", "resistor": "R"}
-DEFAULT = {"source": 12, "resistor": 10}
+
+def _seg_dist(px, py, a, b):
+    (x1, y1), (x2, y2) = a, b
+    dx, dy = x2 - x1, y2 - y1
+    if dx == 0 and dy == 0:
+        return math.hypot(px - x1, py - y1)
+    t = max(0, min(1, ((px - x1) * dx + (py - y1) * dy) / (dx * dx + dy * dy)))
+    return math.hypot(px - (x1 + t * dx), py - (y1 + t * dy))
 
 
 class Circuit:
+    """Terminal = (component_id, nama_terminal). Kabel = pasangan dua terminal."""
+
     def __init__(self):
         self.reset()
 
     def reset(self):
-        self.components = {}   # cid -> Component
-        self.wires = []        # daftar kabel: (terminal1, terminal2)
-        self.jumlah = {"source": 0, "resistor": 0}
-        self.next_id = 1
-        
+        self.components = {}
+        self.wires = []
+        self._count = {"source": 0, "resistor": 0, "ground": 0}
+        self._next_id = 1
 
+    
     def add_component(self, kind, x, y):
-        self.jumlah[kind] += 1
-        label = f"{PREFIX[kind]}{self.jumlah[kind]}"
-        c = Component(self.next_id, kind, x, y, DEFAULT[kind], label)
+        self._count[kind] += 1
+        n = self._count[kind]
+        label, value = {
+            "source": (f"V{n}", 12.0),
+            "resistor": (f"R{n}", 100.0),
+            "ground": ("GND", 0.0),
+        }[kind]
+        c = Component(self._next_id, kind, x, y, 0, value, label)
         self.components[c.cid] = c
-        self.next_id += 1
+        self._next_id += 1
         return c
 
     def remove_component(self, cid):
-        del self.components[cid]
-        # kabel yang menempel pada komponen ini ikut dihapus
+        self.components.pop(cid, None)
         self.wires = [w for w in self.wires if w[0][0] != cid and w[1][0] != cid]
 
-    def add_wire(self, t1, t2):
-        """Terminal ditulis (cid, nama_terminal). Mengembalikan (berhasil, pesan)."""
-        if (t1, t2) in self.wires or (t2, t1) in self.wires:
-            return False, "Kabel itu sudah ada."
-        self.wires.append((t1, t2))
-        return True, ""
+    def add_wire(self, a, b):
+        if a == b:
+            return False, "Kabel tidak boleh menghubungkan terminal ke dirinya sendiri."
+        for w in self.wires:
+            if {w[0], w[1]} == {a, b}:
+                return False, "Kabel antara kedua terminal itu sudah ada."
+        self.wires.append((a, b))
+        return True, "Kabel ditambahkan."
 
-    def terminal_pos(self, t):
-        return self.components[t[0]].terminal_pos(t[1])
+    def remove_wire(self, index):
+        if 0 <= index < len(self.wires):
+            del self.wires[index]
 
-    # ----- mencari objek di posisi mouse -----
-    def terminal_at(self, x, y):
+    def terminal_pos(self, key):
+        return self.components[key[0]].terminal_pos(key[1])
+
+    def wire_path(self, wire):
+        (x1, y1), (x2, y2) = self.terminal_pos(wire[0]), self.terminal_pos(wire[1])
+        if x1 == x2 or y1 == y2:
+            return [(x1, y1), (x2, y2)]
+        return [(x1, y1), (x2, y1), (x2, y2)]
+
+    
+    def terminal_at(self, x, y, radius=10):
+        best, best_d = None, radius
         for c in self.components.values():
-            for name in c.terminals():
-                tx, ty = c.terminal_pos(name)
-                if math.hypot(x - tx, y - ty) <= 10:
-                    return (c.cid, name)
-        return None
+            for t in c.terminal_names():
+                d = math.hypot(x - c.terminal_pos(t)[0], y - c.terminal_pos(t)[1])
+                if d <= best_d:
+                    best, best_d = (c.cid, t), d
+        return best
 
     def component_at(self, x, y):
-        for c in self.components.values():
+        for c in reversed(list(self.components.values())):
             if c.contains(x, y):
                 return c.cid
         return None
 
-    def wire_at(self, x, y):
-        for i, (a, b) in enumerate(self.wires):
-            x1, y1 = self.terminal_pos(a)
-            x2, y2 = self.terminal_pos(b)
-            # titik ada di garis jika jarak ke kedua ujung ~ panjang garis
-            if math.hypot(x - x1, y - y1) + math.hypot(x - x2, y - y2) - math.hypot(x2 - x1, y2 - y1) < 3:
+    def wire_at(self, x, y, tol=6):
+        for i, w in enumerate(self.wires):
+            p = self.wire_path(w)
+            if any(_seg_dist(x, y, p[k], p[k + 1]) <= tol for k in range(len(p) - 1)):
                 return i
         return None
 
-    # ----- Union-Find: terminal yang tersambung kabel = satu net -----
+    def wired_terminals(self):
+        s = set()
+        for a, b in self.wires:
+            s.add(a)
+            s.add(b)
+        return s
+
     def build_nets(self):
-        induk = {}
-        for c in self.components.values():
-            for name in c.terminals():
-                induk[(c.cid, name)] = (c.cid, name)    # awalnya induk dirinya sendiri
+        """Union-Find: tiap terminal = node graf, tiap kabel = edge penyatu.
+        Mengembalikan {terminal: id_net}. Terminal satu net = satu titik listrik."""
+        parent = {(c.cid, t): (c.cid, t) for c in self.components.values() for t in c.terminal_names()}
 
-        def cari(a):                                     # find (dengan path compression)
-            if induk[a] != a:
-                induk[a] = cari(induk[a])
-            return induk[a]
+        def find(a):
+            while parent[a] != a:
+                parent[a] = parent[parent[a]]
+                a = parent[a]
+            return a
 
-        for a, b in self.wires:                          # union: gabungkan dua terminal
-            induk[cari(a)] = cari(b)
-
-        return {t: cari(t) for t in induk}               # terminal -> nomor net
-
+        for a, b in self.wires:
+            if a in parent and b in parent:
+                parent[find(a)] = find(b)
+        return {k: find(k) for k in parent}
